@@ -129,11 +129,16 @@ async function main() {
     });
   }
   
-  const localIndexesOutput = spawnSync('sqlite3', [tempLocalDb, "SELECT name || '|' || sql FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL"], { encoding: 'utf8' }).stdout.trim();
-  const localIndexes = localIndexesOutput ? localIndexesOutput.split('\n').map(line => {
-    const idx = line.indexOf('|');
-    return { name: line.slice(0, idx), sql: line.slice(idx + 1) };
-  }) : [];
+  const localIndexesOutput = spawnSync('sqlite3', [tempLocalDb, '-json', "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL"], { encoding: 'utf8' }).stdout.trim();
+  let localIndexes = [];
+  try {
+    localIndexes = localIndexesOutput ? JSON.parse(localIndexesOutput) : [];
+  } catch {
+    localIndexes = localIndexesOutput ? localIndexesOutput.split('\n').map(line => {
+      const idx = line.indexOf('|');
+      return { name: line.slice(0, idx), sql: line.slice(idx + 1) };
+    }) : [];
+  }
   const remoteIndexes = remoteRows.filter(r => r.type === 'index');
 
   let migrationSql = '';
@@ -177,7 +182,7 @@ async function main() {
         needsForeignKeysOff = true;
         console.log(`Table ${tableName} changed incompatibly. Recreating...`);
         const createSql = getCreateTableSql(tempLocalDb, tableName, false).replace(new RegExp(`CREATE TABLE\\s+${tableName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i'), `CREATE TABLE ${quoteIdent(`${tableName}__d1_sync_new`)}`);
-        const commonCols = columns.filter(c => remoteColsByName.has(c.name) && !changedCols.some(changed => changed.name === c.name)).map(c => c.name);
+        const commonCols = columns.filter(c => remoteColsByName.has(c.name)).map(c => c.name);
         migrationSql += `DROP TABLE IF EXISTS ${quoteIdent(`${tableName}__d1_sync_new`)};\n`;
         migrationSql += `${createSql}\n`;
         if (commonCols.length) {
@@ -214,20 +219,21 @@ async function main() {
   // Check for new, modified, or dropped indexes
   for (const idx of localIndexes) {
     if (!idx.sql) continue;
-    const normalized = idx.sql.trim().replace(/\s+/g, ' ').toLowerCase();
+    const cleanSql = idx.sql.trim().replace(/;+$/, '');
+    const normalized = cleanSql.replace(/\s+/g, ' ').toLowerCase();
     const remoteIdx = remoteIndexes.find(r => r.name === idx.name);
-    const createIndexSql = idx.sql.replace(/^CREATE\s+(UNIQUE\s+)?INDEX\s+/i, 'CREATE $1INDEX IF NOT EXISTS ');
+    const createIndexSql = cleanSql.replace(/^CREATE\s+(UNIQUE\s+)?INDEX\s+/i, 'CREATE $1INDEX IF NOT EXISTS ');
 
     if (needsForeignKeysOff) {
       migrationSql += `${createIndexSql};\n`;
     } else if (!remoteIdx) {
       console.log(`Index is new: ${idx.name}`);
-      migrationSql += `${idx.sql};\n`;
+      migrationSql += `${cleanSql};\n`;
     } else {
-      const remoteNormalized = remoteIdx.sql.trim().replace(/\s+/g, ' ').toLowerCase();
+      const remoteNormalized = remoteIdx.sql.trim().replace(/;+$/, '').replace(/\s+/g, ' ').toLowerCase();
       if (remoteNormalized !== normalized) {
         console.log(`Index ${idx.name} changed. Recreating...`);
-        migrationSql += `DROP INDEX IF EXISTS ${idx.name};\n${idx.sql};\n`;
+        migrationSql += `DROP INDEX IF EXISTS ${idx.name};\n${cleanSql};\n`;
       }
     }
   }
