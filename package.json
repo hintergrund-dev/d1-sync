@@ -1,6 +1,6 @@
 {
   "name": "@hintergrund/d1-sync",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Minimalistic auto-migration tool for Cloudflare D1 using raw SQL",
   "main": "bin.js",
   "publishConfig": { "access": "public" },

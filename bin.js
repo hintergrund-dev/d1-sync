@@ -58,6 +58,16 @@ if (!DB_NAME) {
   process.exit(1);
 }
 
+// FTS5 virtual tables create their own shadow tables (<name>_data, _idx, ...): never diff, create or drop those.
+const SHADOW_SUFFIXES = ['data', 'idx', 'content', 'docsize', 'config'];
+function userTables(dbPath) {
+  const out = spawnSync('sqlite3', [dbPath, '-json', "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name"], { encoding: 'utf8' }).stdout.trim();
+  const rows = out ? JSON.parse(out) : [];
+  const virtual = rows.filter(r => /^CREATE\s+VIRTUAL\s+TABLE/i.test(r.sql || '')).map(r => r.name);
+  const shadows = new Set(virtual.flatMap(v => SHADOW_SUFFIXES.map(s => `${v}_${s}`)));
+  return rows.map(r => r.name).filter(n => !shadows.has(n));
+}
+
 const SCHEMA_FILE = path.resolve(cwd, args.values.schema);
 
 async function main() {
@@ -92,11 +102,13 @@ async function main() {
   const tempRemoteDb = path.join(cwd, '.d1_sync_remote_temp.db');
   if (existsSync(tempRemoteDb)) unlinkSync(tempRemoteDb);
   
-  for (const row of remoteRows) {
+  // Virtual tables first: they create their own shadow tables, whose CREATE statements then fail harmlessly.
+  const isVirtual = (r) => /^CREATE\s+VIRTUAL\s+TABLE/i.test(r.sql || '');
+  for (const row of [...remoteRows.filter(isVirtual), ...remoteRows.filter(r => !isVirtual(r))]) {
     spawnSync('sqlite3', [tempRemoteDb, row.sql]);
   }
 
-  const tablesList = spawnSync('sqlite3', [tempRemoteDb, ".tables"], { encoding: 'utf8' }).stdout.trim().split(/\s+/);
+  const tablesList = userTables(tempRemoteDb);
   for (const table of tablesList) {
     if (!table) continue;
     const info = spawnSync('sqlite3', [tempRemoteDb, `PRAGMA table_info(${table})`], { encoding: 'utf8' }).stdout.trim().split('\n');
@@ -118,7 +130,7 @@ async function main() {
     process.exit(1);
   }
 
-  const localTablesList = spawnSync('sqlite3', [tempLocalDb, ".tables"], { encoding: 'utf8' }).stdout.trim().split(/\s+/);
+  const localTablesList = userTables(tempLocalDb);
   const localTables = {};
   for (const table of localTablesList) {
     if (!table) continue;
