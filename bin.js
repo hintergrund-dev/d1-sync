@@ -279,18 +279,24 @@ async function main() {
   writeFileSync(tempMigrationFile, migrationSql);
   console.log('Executing changes...');
 
-  if (!args.values['remote-only']) {
-    console.log('Applying changes locally...');
-    spawnSync('npx', ['wrangler', 'd1', 'execute', DB_NAME, '--local', '--file', tempMigrationFile], { stdio: 'inherit', cwd });
-  }
+  const failed = [];
+  const apply = (target) => {
+    console.log(`Applying changes to the ${target} database...`);
+    const { status } = spawnSync('npx', ['wrangler', 'd1', 'execute', DB_NAME, `--${target}`, '--file', tempMigrationFile], { stdio: 'inherit', cwd });
+    if (status !== 0) failed.push(target);
+  };
+  if (!args.values['remote-only']) apply('local');
+  if (!args.values['local-only']) apply('remote');
 
-  if (!args.values['local-only']) {
-    console.log('Applying changes remotely...');
-    spawnSync('npx', ['wrangler', 'd1', 'execute', DB_NAME, '--remote', '--file', tempMigrationFile], { stdio: 'inherit', cwd });
-  }
-  
   unlinkSync(tempMigrationFile);
+  if (failed.length) {
+    console.error(`Error: changes were not applied to the ${failed.join(' and ')} database.`);
+    process.exit(1);
+  }
   console.log('Done!');
 }
 
-main().catch(console.error);
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
